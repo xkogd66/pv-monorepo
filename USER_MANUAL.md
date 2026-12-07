@@ -75,6 +75,31 @@ Admin only. Open an album and choose **Upload**.
 - **Duplicate check.** If a photo with the same name is already in the album, you are asked whether to replace it. Cancel sends nothing. Videos are not checked.
 - **Skipped files.** Files of unsupported types are skipped, and a notice tells you which.
 
+### Uploading from the phone or Mac share sheet
+
+You can upload straight from the iOS or macOS share sheet with a Shortcut, without
+opening the website.
+
+1. **Create a device token.** In **Settings → Device Tokens**, give it a name (for example
+   "My iPhone"), confirm your password, and copy the token. It is shown only once. A
+   device token never expires, but it can only upload — it cannot view albums or change
+   anything else.
+2. **Set up the Shortcut.** Receive Images from the share sheet, then **Get Contents of
+   URL**: `POST` to `https://vault-api.ekskog.net/bulk/upload/<album name>`, with the
+   header `Authorization: Bearer <token>` and each image added as a form field named
+   `images` (type File). Turn on **Show in Share Sheet**.
+3. **Use it.** Select photos, tap Share, pick the Shortcut. Uploads finish in the
+   background — follow them on the Monitor page.
+
+**Picking the album.** Use the `/share` page (`https://photos.ekskog.me/share`) to choose
+or create the album the Shortcut should target. It is also where a Shortcut can send you
+after handing off the files.
+
+**Limits.** 50 photos per run and 50 MB per photo. If a photo name repeats within one run
+the later copy replaces the earlier one. Revoke a token in Settings and it stops working
+immediately; the "Last used" column shows when it was last used.
+
+
 ## 6. Importing from OneDrive
 
 Admin only. Use the **cloud-download** icon in the Albums toolbar to copy a OneDrive folder into a new album.

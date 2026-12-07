@@ -18,7 +18,14 @@
 
     <!-- Main content -->
     <main class="px-2 sm:px-4 py-4 sm:py-6">
-      <Home v-if="currentView === 'home'" @navigate="handleNavigation" />
+      <ShareUpload
+        v-if="currentView === 'share'"
+        :isAuthenticated="isAuthenticated"
+        @login-needed="showLogin = true"
+        @login-success="handleLoginSuccess"
+        @uploaded="handleShareUploaded"
+      />
+      <Home v-else-if="currentView === 'home'" @navigate="handleNavigation" />
       <Albums
         v-else-if="currentView === 'albums'"
         @navigate="handleNavigation"
@@ -96,6 +103,7 @@ import AppHeader from "./components/AppHeader.vue";
 import Home from "./components/Home.vue";
 import Albums from "./components/Albums.vue";
 import AlbumViewer from "./components/AlbumViewer.vue";
+import ShareUpload from "./components/ShareUpload.vue";
 import Login from "./components/Login.vue";
 import UserManagement from "./components/UserManagement.vue";
 import Settings from "./components/Settings.vue";
@@ -137,6 +145,14 @@ onMounted(async () => {
   await authService.init();
   updateAuthState();
 
+  // /share is a real path (not a hash route) so an iOS/macOS Shortcut can open
+  // it directly. It must win over any hash state: the Shortcut may append
+  // ?album=... with no hash at all.
+  if (urlService.isShareRoute()) {
+    currentView.value = "share";
+    return;
+  }
+
   const albumSlug = urlService.getCurrentAlbumFromUrl();
   const isPublic = window.location.hash.startsWith("#/public/");
 
@@ -158,6 +174,11 @@ onUnmounted(() => {
 
 // URL change handler
 const handleUrlChange = () => {
+  if (urlService.isShareRoute()) {
+    currentView.value = "share";
+    return;
+  }
+
   const albumSlug = urlService.getCurrentAlbumFromUrl();
   const isPublic = urlService.isPublicAlbumUrl();
 
@@ -207,6 +228,13 @@ const handleBackToAlbums = () => {
 
 const handlePhotoOpen = (photo) => {
   // TODO: Show lightbox or photo viewer
+};
+
+// After a share-page upload: show the Monitor view and drop the /share path so
+// a refresh does not land the user back on the (now pointless) upload form.
+const handleShareUploaded = () => {
+  window.history.pushState(null, "", "/");
+  currentView.value = "bulk-jobs";
 };
 
 // Login/Register

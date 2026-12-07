@@ -248,6 +248,103 @@ class Database {
     }
   }
 
+  // ========================= DEVICE TOKEN METHODS =========================
+  // Non-expiring API tokens used by iOS/macOS Shortcuts to upload photos.
+  // The JWTs are self-contained, but a row per token keeps them revocable and
+  // lets the UI list which devices hold one. Only the SHA-256 of the token is
+  // stored, so a database dump cannot be replayed against the API.
+
+  async ensureDeviceTokensTable() {
+    if (this.deviceTokensReady) return;
+    await this.pool.execute(
+      `CREATE TABLE IF NOT EXISTS device_tokens (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        jti CHAR(36) NOT NULL UNIQUE,
+        user_id INT NOT NULL,
+        label VARCHAR(100) NOT NULL,
+        token_hash CHAR(64) NOT NULL,
+        created_at DATETIME NOT NULL,
+        last_used_at DATETIME NULL,
+        INDEX idx_device_tokens_user (user_id)
+      )`
+    );
+    this.deviceTokensReady = true;
+  }
+
+  async createDeviceToken({ jti, userId, label, tokenHash }) {
+    await this.ensureDeviceTokensTable();
+    const connection = await this.pool.getConnection();
+    try {
+      await connection.execute(
+        "INSERT INTO device_tokens (jti, user_id, label, token_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+        [jti, userId, label, tokenHash, new Date()]
+      );
+      return true;
+    } finally {
+      connection.release();
+    }
+  }
+
+  // Returns { user_id, label, last_used_at } when the jti is live, else null.
+  async getDeviceToken(jti) {
+    await this.ensureDeviceTokensTable();
+    const connection = await this.pool.getConnection();
+    try {
+      const [rows] = await connection.execute(
+        "SELECT user_id, label, last_used_at FROM device_tokens WHERE jti = ?",
+        [jti]
+      );
+      return rows.length ? rows[0] : null;
+    } finally {
+      connection.release();
+    }
+  }
+
+  async touchDeviceToken(jti) {
+    try {
+      await this.pool.execute(
+        "UPDATE device_tokens SET last_used_at = ? WHERE jti = ?",
+        [new Date(), jti]
+      );
+    } catch (err) {
+      // Best-effort telemetry; never fail an upload over it.
+      debugDBService("touchDeviceToken failed:", err.message);
+    }
+  }
+
+  async listDeviceTokens(userId = null) {
+    await this.ensureDeviceTokensTable();
+    const connection = await this.pool.getConnection();
+    try {
+      const [rows] = userId
+        ? await connection.execute(
+          "SELECT jti, user_id, label, created_at, last_used_at FROM device_tokens WHERE user_id = ? ORDER BY created_at DESC",
+          [userId]
+        )
+        : await connection.execute(
+          "SELECT jti, user_id, label, created_at, last_used_at FROM device_tokens ORDER BY created_at DESC"
+        );
+      return rows;
+    } finally {
+      connection.release();
+    }
+  }
+
+  // Returns the number of rows deleted (0 = unknown or already revoked).
+  async revokeDeviceToken(jti) {
+    await this.ensureDeviceTokensTable();
+    const connection = await this.pool.getConnection();
+    try {
+      const [result] = await connection.execute(
+        "DELETE FROM device_tokens WHERE jti = ?",
+        [jti]
+      );
+      return result.affectedRows;
+    } finally {
+      connection.release();
+    }
+  }
+
   // ========================= ALBUM METHODS =========================
 
   // Create new album

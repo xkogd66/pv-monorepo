@@ -2,6 +2,12 @@
 
 How each feature is built, why, and what it costs. Moved out of `CLAUDE.md` so that file stays short. Read this for context before opening code.
 
+> **Line-level detail lives in the per-service references**, each of which reads on its own:
+> [pv-api](pv-api/REFERENCE.md) · [pv-spa](pv-spa/REFERENCE.md) ·
+> [pv-converter](pv-converter/REFERENCE.md) · [pv-metadata](pv-metadata/REFERENCE.md) ·
+> [pv-temporal-worker](pv-temporal-worker/REFERENCE.md). This file is the *why*; those are
+> the *what*.
+
 ---
 
 # System Reference
@@ -139,12 +145,15 @@ Non-sensitive vars live in ConfigMaps per service under `k8s/base/<service>/conf
 | POST | `/auth/login` | JWT login (with Turnstile CAPTCHA) |
 | GET | `/auth/user` | Validate bearer token, return current user (used by the SPA on init/refresh to restore a session) |
 | POST | `/auth/register` | User registration |
+| POST | `/auth/device-token` | Mint a non-expiring upload-only device token — admin session **+ password in body**; plaintext returned once (admin) |
+| GET | `/auth/device-tokens` | List device tokens (`jti`, `label`, `created_at`, `last_used_at`; never the token) (admin) |
+| DELETE | `/auth/device-token/:jti` | Revoke a device token; 404 if unknown/already revoked (admin) |
 | GET | `/albums` | List albums (includes `year`, `month`, `fileCount`, `coverThumbnailUrl`, `isPrivate`); private albums omitted for anonymous callers |
 | POST | `/album/:folderPath` | Create album with optional `month`/`year`/`isPrivate` metadata (admin; defaults to private) |
 | PUT | `/album/:currentName` | Rename and/or edit album metadata — `name`, `description`, `month`, `year`, `cover`, `isPrivate` (admin) |
 | DELETE | `/buckets/:bucketName/folders` | Delete album and its photos (admin) |
 | GET | `/objects/:name` | List photos in an album (presigned URLs); 404 for anonymous callers on a private album |
-| POST | `/bulk/upload/:folder` | Image upload → Temporal workflow (returns 202 + batchId) |
+| POST | `/bulk/upload/:folder` | Image upload → Temporal workflow (returns 202 + batchId). Accepts a session JWT **or** a device token (`aud: pv-upload`) |
 | POST | `/video/upload/:folder` | Video upload → Temporal workflow (returns 202 + batchId) |
 | GET | `/onedrive/folders?path=` | List subfolders of `onedrive:photo-albums/<path>` via rclone (admin) |
 | POST | `/onedrive/import` | `{ path, albumName, resume? }` → start OneDrive import into an existing album; `resume` skips files already stored (admin; 202 + batchId) |
@@ -207,10 +216,14 @@ cluster.
 
 ## Security Notes
 
-- JWT auth, 24h expiry
+- JWT auth, 24h expiry (`JWT_EXPIRES_IN`, default `24h`)
+- **Device (upload) tokens** — non-expiring, upload-only JWTs for Shortcuts. See
+  [Mobile / macOS Share-Sheet Upload](#mobile--macos-share-sheet-upload-share--device-tokens).
+  These bypass the 24h expiry on purpose; they are revocable per token.
 - Bcrypt password hashing (`bcrypt` + `bcryptjs`)
 - Cloudflare Turnstile CAPTCHA on login
-- CORS allowlist — not open
+- CORS allowlist — not open. Includes the literal string `"null"` for macOS Shortcuts
+  (`file://` origin); see the share-sheet section.
 - All secrets in K8s Secrets, not ConfigMaps
 
 ---
@@ -368,6 +381,13 @@ videos, so they run the same activity sequence as before (safe for in-flight wor
 ## SPA Layout
 
 `App.vue` `<main>` uses `px-2 sm:px-4 py-4 sm:py-6` — minimal horizontal padding, no `max-w` constraint. Individual views that need centering (e.g. `Albums.vue`) apply their own `max-w-[1200px] mx-auto`. Do not add a global `max-w` back to `App.vue` — it causes excessive whitespace in the photo grid.
+
+**View selection** is state, not a router: `currentView` is one of `home`, `albums`, `album-detail`, `public-album`, `bulk-jobs`, `settings`, `share`. It is derived in `onMounted` / `handleUrlChange` from the URL (hash album slug, `/public/` prefix) and from `isAuthenticated`. The one exception is `share`, which is matched on **`window.location.pathname`** and must be checked *before* any hash parsing — see the share-sheet section.
+
+## `/share` Page (`ShareUpload.vue`)
+
+A real path (`/share`), not a hash route, so an iOS/macOS Shortcut can open it directly. Renders the album picker used for share-sheet uploads. Full design in [Mobile / macOS Share-Sheet Upload](#mobile--macos-share-sheet-upload-share--device-tokens).
+
 
 ## Landing Page (`Home.vue`)
 
@@ -762,3 +782,225 @@ been exercised on a real touch device.
 **Stop upload.** `POST /bulk/cancel/:workflowId` (admin) terminates the workflow (not cancel: the image workflow catches per-file errors, so a cancellation would count as a failed file and the loop would continue). The id must match `^(batch|video)-<uuid>$` because the API then removes the NFS staging dir (`<nfs>/<batchId>` for images, `<nfs>/video-<uuid>` for videos), which a terminated workflow's own `cleanupBatch` never does. The file being processed may finish. The final `reportProgress` never runs, so the album is not recounted and the cover is not set for that batch (files already converted stay in MinIO; the counter catches up at the next upload or delete).
 
 **OneDrive visibility and resume** (extends the OneDrive section). The dialog has a **Private album** checkbox (default on) that is passed to `POST /album/:name` as `isPrivate`. A 409 from album creation shows a "Resume import" button, which skips creation and calls `POST /onedrive/import { path, albumName, resume: true }`. With `resume`, pv-api lists `<album>/` in MinIO (non-recursive) and drops OneDrive files whose result exists: `<name>.avif` for images, `<name>` for videos. The response carries `skipped`; with nothing left it returns 200 with `imageCount: 0` and no `batchId`. Granularity is per file; rclone restarts a partly downloaded file. Resume does not change `is_private`. The router receives `minioClient` (`oneDriveRoutes(getTemporalClient, config, minioClient)`).
+
+---
+
+## Mobile / macOS Share-Sheet Upload (`/share` + device tokens)
+
+Upload photos to an album straight from the iOS/macOS **share sheet** via a Shortcut.
+Implemented 2026-12-07. This section is the reference — you should not need to read
+the code to work on it.
+
+### Why it is split into two pieces
+
+A Shortcut **cannot hand a file to a web page**. It can only `POST` the bytes itself
+(`Get Contents of URL`). But a Shortcut also cannot render an album picker. So the work
+is split:
+
+| Who | Does |
+|---|---|
+| The **Shortcut** | Receives the images, POSTs them to `POST /bulk/upload/<album>` with a device token |
+| The **`/share` page** | Lets the user pick or create the album, and confirms the token works |
+
+The user runs the Shortcut once to upload, and opens `/share` when they need to choose
+the target album or fix a wrong album name. `/share` never uploads anything itself.
+
+### Device token — what it is
+
+A **device token** is an ordinary pv-api JWT with three differences from a session token:
+
+| Claim | Session token | Device token |
+|---|---|---|
+| `exp` | present (24 h) | **absent** — never expires |
+| `aud` | absent | **`"pv-upload"`** |
+| `jti` | absent | **present**, and matched against the `device_tokens` table on every use |
+
+#### Middleware — `pv-api/src/middleware/authMW.js`
+
+- `UPLOAD_TOKEN_AUDIENCE = 'pv-upload'`, `UploadTokenError` (carries an HTTP `status`).
+- `verifyUploadToken(token)` — the single place the device-token checks live. In order:
+  1. `jwt.verify` (signature). A bad signature throws `JsonWebTokenError`, not `UploadTokenError`.
+  2. `aud === 'pv-upload'`, else 403 `Not an upload token`.
+  3. `jti` and `id` present, else 403 `Malformed upload token`.
+  4. `database.getDeviceToken(jti)` returns a row, else 403 `Upload token revoked`.
+  5. `record.user_id === decoded.id`, else 403 `Upload token does not match its user`.
+  6. `AuthService.getUserById` returns a user, else 403 `User not found`.
+  7. Returns `{ user, jti }` — the **live DB user**, so a role change (demoting an
+     admin) takes effect on the next upload rather than at token expiry.
+
+- `AuthService.generateUploadToken(user, { jti, expiresIn = null })` — same payload
+  builder as `generateToken`, minus `exp`, plus `aud` and `jti`.
+- **`authenticateToken` rejects device tokens** (403 `This token can only be used to
+  upload`). This is what stops a token pasted into a Shortcut from also reading private
+  albums, listing device tokens, or minting more tokens.
+- **`authenticateOptional` also skips device tokens** — otherwise a device token would
+  see private albums through the anonymous-tolerant public album route.
+- **`authenticateUpload`** — new middleware applied only to the upload routes. Order of
+  operations:
+  1. No `Authorization` header → `next()` (falls through; the route's own
+     `requireUploadCapability` then 401s — preserves pre-existing behaviour).
+  2. Signature verifies **and** `aud === 'pv-upload'` → `verifyUploadToken`, set
+     `req.user` and `req.deviceTokenId = jti`, `next()`.
+  3. Any other valid JWT → treated as a session token and handed to
+     `authenticateToken` (so the **browser upload path is byte-for-byte unchanged**).
+  4. `JsonWebTokenError` / `TokenExpiredError` → also falls through to
+     `authenticateToken`, which returns the same 403s the routes returned before.
+  5. `ER_NO_SUCH_TABLE` → 403 `Upload token revoked` (a missing table must never
+     silently let a device token through).
+
+#### Data — `device_tokens` (`pv-api/src/services/database-service.js`)
+
+Auto-created on startup by `ensureDeviceTokensTable()` (same pattern as the other
+`ensure*Table` helpers — no migration needed):
+
+| Column | Type | Notes |
+|---|---|---|
+| `jti` | VARCHAR(64) PK | UUID, also the JWT's `jti` |
+| `user_id` | INT | FK-by-convention to `users.id` |
+| `label` | VARCHAR(120) | free text, e.g. "Luca's iPhone" |
+| `token_hash` | CHAR(64) | SHA-256 hex of the plaintext token |
+| `created_at` | DATETIME | |
+| `last_used_at` | DATETIME NULL | updated on upload |
+
+Functions:
+
+- `createDeviceToken({ jti, userId, label, tokenHash })`
+- `getDeviceToken(jti)` — used by `verifyUploadToken`
+- `touchDeviceToken(jti)` — sets `last_used_at`; **fire-and-forget** from the upload
+  route, so it can never delay or fail the 202
+- `listDeviceTokens()` — newest first; never returns `token_hash` to the client
+#### Endpoints — `pv-api/src/routes/auth.js`
+
+Three endpoints, all outside the upload surface:
+
+| Method | Path | Auth | Behaviour |
+|---|---|---|---|
+| `POST` | `/auth/device-token` | admin session + **password in the body** | 201 with `{ token, jti, label }` — the only time the plaintext is ever returned |
+| `GET` | `/auth/device-tokens` | admin session | `{ tokens: [{ jti, label, created_at, last_used_at }] }` |
+| `DELETE` | `/auth/device-token/:jti` | admin session | 200, or 404 if unknown / already revoked |
+
+`POST` rejects:
+
+- `400 Password confirmation is required` — no `password` in the body
+- `401 Password confirmation failed` — `AuthService.authenticateUser` fails
+- `403` — caller is not an admin (from `requireRole`)
+- `500 JWT_SECRET is not configured on the server; refusing to issue a long-lived token`
+
+Password confirmation exists because the plaintext is unrecoverable: a stolen admin
+*session* alone should not be enough to mint a permanent credential. The `JWT_SECRET`
+guard exists because the fallback signing secret is in this repo; a long-lived token
+signed with it would be forgeable by anyone who can read the source.
+
+#### Upload route — `pv-api/src/routes/temporalUploads.js`
+
+```js
+router.post("/upload/:folder",
+  authenticateUpload, requireUploadCapability, upload.array("images"), handler)
+```
+
+- `authenticateUpload` replaces the old `authenticateToken`: a device token **or** a
+  session JWT gets through, but the caller must still be an admin
+  (`requireUploadCapability` re-checks the role on the DB user resolved above).
+- Multer `limits: { fileSize: 50MB, files: 50 }` — the pod has 512Mi and multer buffers
+  in memory, so an unbounded `array()` from a Shortcut was an OOM risk. A Shortcut
+  sending more than 50 images gets a 413 from multer; split the batch.
+- `req.deviceTokenId` → `database.touchDeviceToken(...)` before the 202 is written.
+- Nothing else changed: still 202 + `batchId`, still stages to NFS and starts
+  `processBatchImages`.
+
+#### CORS — `pv-api/src/config/index.js`
+
+The literal string `"null"` was added to the origin allowlist. macOS Shortcuts send
+`Origin: null` for `file://`-backed requests; without it the Shortcut's request is
+blocked. iOS Shortcuts send no `Origin` at all and are unaffected.
+
+### Frontend
+
+**`pv-spa/src/services/urlService.js`**
+
+- `isShareRoute()` — `window.location.pathname` is `/share` (trailing slash tolerated).
+  Path-based, **not** hash-based, because the Shortcut opens a bare URL.
+- `getShareParams()` — `{ album, ids }` from the query string (`ids` split on `,`).
+- `getShareUrl()` — absolute `.../share` URL for the Shortcut to open.
+
+**`pv-spa/src/App.vue`** — `currentView === 'share'` renders `ShareUpload`. The
+`/share` check runs **first** in both `onMounted` and `handleUrlChange`, before any hash
+or album-slug parsing, because a Shortcut may open `/share?album=…` with no hash at all.
+`handleShareUploaded` resets the view to `'/'` and switches to `bulk-jobs`.
+
+**`pv-spa/src/components/ShareUpload.vue`** — deliberately small:
+
+- Signed out → "Sign in to choose the album for this batch" plus a button that emits
+  `login-needed` (reuses the existing login modal; a Shortcut usually opens a fresh
+  browser profile, so a dead end would be a trap).
+- Signed in → album `<select>` populated from the album list, an inline
+  "create a new album" path (`createFolder`), then `handleContinue` verifies the album
+  exists (`getAlbumContents`) and moves to a `done` state pointing at the Monitor page.
+- It does **not** upload. It cannot — the bytes are already in flight from the Shortcut.
+
+**`pv-spa/src/services/api.js`** — `createDeviceToken(label, password)`,
+`listDeviceTokens()`, `revokeDeviceToken(jti)`. (`getBulkUploadUrl` stays synchronous;
+it only builds a URL string.)
+
+**`pv-spa/src/components/Settings.vue`** — a "Device Tokens" section (the API enforces
+admin-only):
+
+- Create form: `label` + `password` → `createDeviceToken`. On success the plaintext is
+  held in `newDeviceToken` and shown **once** in a green banner with a copy button; the
+  password field is cleared. `deviceTokenCopied` flips the copy button to a checkmark.
+- `loadDeviceTokens()` runs from `onMounted`. The table shows `label`,
+  `formatDeviceDate(created_at)`, `formatDeviceDate(last_used_at)`, and a revoke button.
+- `revokeDeviceToken(token)` confirms with `window.confirm`, calls the API, reloads.
+### Setting up the Shortcut
+
+1. In **Settings → Device Tokens**, create a token labelled for the device (e.g.
+   "Luca's iPhone"), confirm your password, and **copy the token immediately**.
+2. In the Shortcuts app, create a shortcut with these actions:
+   1. **Receive Images** (and/or Media) from Share Sheet — enable *Show in Share Sheet*
+      and accept *Images*.
+   2. *(optional, recommended)* **Convert Image** → JPEG, to normalise HEIC.
+   3. *(optional)* **Format Date** / **Set Name** to give each file a unique name — the
+      API stages files by `originalname`, so two identical names in one batch collide.
+   4. **Get Contents of URL**
+      - URL: `https://vault-api.ekskog.net/bulk/upload/<album-name>`
+      - Method: `POST`
+      - Headers: `Authorization: Bearer <device token>`
+      - Request Body: **Form**, one field per image, field name **`images`** (repeated),
+        type **File**
+   5. *(optional)* **Open URLs**: `https://photos.ekskog.me/share?album=<album>` to land
+      on the picker and watch the batch in Monitor.
+3. `POST` returns **202 + `batchId`** immediately; processing is asynchronous. Watch it
+   on the SPA's bulk-jobs / Monitor page.
+
+Equivalent `curl` for testing the token without a device:
+
+```bash
+curl -i -X POST 'https://vault-api.ekskog.net/bulk/upload/Holiday' \
+  -H 'Authorization: Bearer <device token>' \
+  -F 'images=@/path/to/photo.jpg'
+# expect: HTTP/2 202  {"success":true,"batchId":"…","imageCount":1,…}
+```
+
+### Known limits and gotchas
+
+- **One album per upload.** The album comes from the URL path, so the Shortcut must know
+  it up front. That is exactly why `/share` exists — to pick the name.
+- **50 files / 50 MB per file.** Above that multer 413s; split the batch.
+- **No progress in the Shortcut.** A 202 means "accepted", not "converted". Real progress
+  is only in the SPA.
+- **Filenames are used as-is** (`originalname`). Duplicate names within one batch
+  overwrite each other on NFS. Add a unique-rename step if the source can repeat names.
+- **The token in the Shortcut is a bearer credential.** Anyone with the unlocked device
+  can read it from the shortcut. Revoking in Settings kills it instantly; `last_used_at`
+  is the audit trail for spotting unexpected use.
+- **Device tokens stay admin-only.** `requireUploadCapability` still applies, so a
+  demoted user's token stops uploading on the next request.
+- **`/share` is a real path, not a hash route.** nginx `try_files` already serves
+  `index.html` for it; no nginx change was needed. Do not move it under the hash.
+- **Rotating `JWT_SECRET` invalidates every device token** (the signature check runs
+  before the `jti` lookup), even though they have no `exp`. That is the intended kill
+  switch.
+- **No automated tests.** Verified ad hoc with two throwaway node scripts (16 route-level
+  assertions: 401/403/400/201 paths, no-`exp` claim, `aud`, hash-only storage, revoke →
+  404 on second call) — there is no committed test suite to keep them in.
+

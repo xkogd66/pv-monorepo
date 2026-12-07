@@ -17,6 +17,10 @@ const config = {
       "http://localhost:3000", // Alternative dev port
       "capacitor://localhost", // iOS Capacitor app
       "ionic://localhost", // Additional Capacitor fallback
+      // Shortcuts on macOS run the "Get Contents of URL" action from a file://
+      // context, which sends `Origin: null`. Only the upload route accepts a
+      // device token anyway, so this adds no browsing capability.
+      "null",
     ],
     credentials: true,
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],

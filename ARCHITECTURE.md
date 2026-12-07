@@ -98,7 +98,12 @@ from NFS to MinIO → cleanup. No transcoding, no metadata.
 ## Communication patterns summary
 
 - **pv-spa → pv-api**: REST + JWT (Bearer), CORS allowlist (`photos.ekskog.me`,
-  localhost, Capacitor origins)
+  localhost, Capacitor origins, and `"null"` for macOS Shortcuts)
+- **Shortcuts (iOS/macOS) → pv-api**: REST with a **device token** — a
+  non-expiring, upload-only JWT (`aud: pv-upload`, `jti` checked against the
+  `device_tokens` table so it can be revoked). Accepted only by
+  `POST /bulk/upload/:folder`; rejected everywhere else. See
+  IMPLEMENTATION_DETAILS "Mobile / macOS Share-Sheet Upload"
 - **pv-api → Temporal**: gRPC (starts workflows); **pv-api → MinIO**: S3 API
   (list/presign)
 - **pv-temporal-worker → pv-converter / pv-metadata**: HTTP POST with

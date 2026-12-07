@@ -1,5 +1,20 @@
 # PhotoVault Monorepo — CLAUDE.md
 
+## Index of documented features (IMPLEMENTATION_DETAILS.md)
+
+Read the matching section instead of the source. Each entry names the files it covers.
+
+| Feature | Section |
+|---|---|
+| Upload flow (Temporal), album counter / cover / year | `#upload-flow-temporal--the-only-path`, `#album-counter-albumscounter`, … |
+| OneDrive import | `#onedrive-import-rclone` |
+| Upload monitoring, cancel, failed files | `#upload-monitoring-cancel-and-failed-files` |
+| Private albums | `#private-albums-albumsis_private` |
+| **Share-sheet upload + device tokens (`/share`)** | `#mobile--macos-share-sheet-upload-share--device-tokens` |
+
+If a feature you are asked about has no section, say so and offer to write one after
+reading the code.
+
 ## Project Overview
 
 **PhotoVault (pv)** is a Kubernetes-native photo gallery and storage platform. It handles photo uploads, HEIC/JPEG to AVIF conversion, EXIF metadata extraction, location-based tagging, and album management. All services run in a self-hosted K3s cluster.
@@ -9,6 +24,25 @@
 ## Context Sources
 
 For context, read **this file** and **[IMPLEMENTATION_DETAILS.md](IMPLEMENTATION_DETAILS.md)** (how each feature is built, with its trade-offs and known gaps). [USER_MANUAL.md](USER_MANUAL.md) describes the features from the user's side.
+
+### Per-service code references
+
+Each service has a `REFERENCE.md` that documents its files end-to-end (entry point, config,
+routes/workflows, helpers, build and deploy) so it reads on its own. Use these when you need
+to know *what is in* a service; use `IMPLEMENTATION_DETAILS.md` when you need to know *why*
+a feature is built the way it is.
+
+| Service | Reference | Runtime | Covers |
+|---|---|---|---|
+| `pv-api` | [pv-api/REFERENCE.md](pv-api/REFERENCE.md) | Node/Express | Boot, config defaults, middleware & auth, DB layer, every route, upload/share/OneDrive services, tests, dev workflow |
+| `pv-spa` | [pv-spa/REFERENCE.md](pv-spa/REFERENCE.md) | Vue 3 + Vite | Entry & shell, API services, composables, utils, all 30 components, build & deploy |
+| `pv-converter` | [pv-converter/REFERENCE.md](pv-converter/REFERENCE.md) | Python/FastAPI | `/health`, `/convert` (MIME gate, 15 MB guard, AVIF + WebP thumbnail), `converter.py`, Alpine build |
+| `pv-metadata` | [pv-metadata/REFERENCE.md](pv-metadata/REFERENCE.md) | Python/FastAPI | `/extract`, EXIF schema, Mapbox reverse geocoding, unlocked album-JSON read-modify-write |
+| `pv-temporal-worker` | [pv-temporal-worker/REFERENCE.md](pv-temporal-worker/REFERENCE.md) | TypeScript | Boot + health server, `maxConcurrentActivityTaskExecutions: 1`, both workflows, all six activities |
+
+The pv-metadata reference contains every EXIF tag ID the album JSON depends on, and
+`pv-temporal-worker/REFERENCE.md` explains why uploads are sequential. Both are worth reading
+before touching the upload path.
 
 **Do not read source code unless I authorize it.** Answer from these documents first. If they are not enough, say what you need and ask before opening code files. This does not apply to files you are about to edit at my request.
 

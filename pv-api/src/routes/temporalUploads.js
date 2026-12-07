@@ -5,7 +5,7 @@ const debug = require("debug");
 const debugTemporal = debug("pv:server:temporal");
 const debugBulkApi = debug("pv:server:bulk");
 
-const { authenticateToken, requireRole } = require('../middleware/authMW');
+const { authenticateToken, requireRole, authenticateUpload } = require('../middleware/authMW');
 const database = require("../services/database-service");
 const { recountAlbum } = require("../services/album-counter");
 
@@ -14,8 +14,30 @@ const { randomUUID } = require("crypto");
 const mime = require('mime-types');
 const fs = require('fs').promises;
 const path = require('path');
-// Use memory storage to handle the manual write to NFS
-const upload = multer({ storage: multer.memoryStorage() });
+// Use memory storage to handle the manual write to NFS.
+// limits: without them a single request can pin arbitrarily much memory and
+// take down this 512Mi pod — memoryStorage buffers everything before it is
+// written out. A share-sheet batch is a handful of photos, so 50 x 50 MB is
+// generous while still bounded.
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 50 * 1024 * 1024, files: 50 },
+});
+
+// Uploads are admin-only (same as before), whether the caller is the browser
+// (session JWT) or a device token. For device tokens the account role is
+// re-read from the database on every request, so demoting the user takes
+// effect immediately.
+const requireUploadCapability = (req, res, next) => {
+    if (!req.user) {
+        return res.status(401).json({ success: false, error: 'Access token required' });
+    }
+    if (req.user.role !== 'admin') {
+        return res.status(403).json({ success: false, error: 'Insufficient permissions' });
+    }
+    next();
+};
+
 
 module.exports = (getTemporalClient, config, { persistProgress, getProgress } = {}) => {
     const toIsoStringOrNull = (value) => {
@@ -27,8 +49,9 @@ module.exports = (getTemporalClient, config, { persistProgress, getProgress } = 
     /**
      * POST /bulk/upload/:folder
      * Logic: Returns 202 instantly, processes NFS and Temporal in the background.
+     * Auth: session JWT (browser) or device token (Shortcuts), admin role only.
      */
-    router.post("/upload/:folder", upload.array("images"), (req, res) => {
+    router.post("/upload/:folder", authenticateUpload, requireUploadCapability, upload.array("images"), (req, res) => {
         const { folder } = req.params;
         const files = req.files;
         const batchId = randomUUID();
@@ -41,6 +64,12 @@ module.exports = (getTemporalClient, config, { persistProgress, getProgress } = 
         }
 
         debugBulkApi(`Received upload request for folder "${folder}" with ${files.length} files.`);
+
+        // Record device-token usage before answering; fire-and-forget so it can
+        // never delay or fail the 202.
+        if (req.deviceTokenId) {
+            database.touchDeviceToken(req.deviceTokenId);
+        }
 
         // 2. Respond immediately - connection closes for the user HERE
         res.status(202).json({

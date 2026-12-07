@@ -132,6 +132,143 @@
         </div>
       </div>
 
+      <!-- Device Tokens (Shortcuts) -->
+      <div class="px-8 py-10 border-b border-gray-200 dark:border-gray-700">
+        <h2
+          class="text-xl font-semibold text-gray-900 dark:text-white flex items-center gap-2 mb-2"
+        >
+          <i class="fas fa-mobile-alt text-indigo-500"></i> Device Tokens
+        </h2>
+        <p class="text-xs text-gray-500 dark:text-gray-400 mb-6">
+          Long-lived tokens for the "Upload to PV" iPhone / Mac Shortcut. They
+          can only upload photos — they cannot browse albums or change anything.
+          Revoke one here and it stops working immediately.
+        </p>
+
+        <!-- Create -->
+        <div class="grid gap-4 sm:grid-cols-2 mb-6">
+          <div>
+            <label for="deviceLabel" class="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">
+              Device label
+            </label>
+            <input
+              id="deviceLabel"
+              v-model="deviceLabel"
+              type="text"
+              placeholder="e.g. Luca's iPhone"
+              class="w-full px-4 py-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+          <div>
+            <label for="devicePassword" class="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">
+              Confirm your password
+            </label>
+            <input
+              id="devicePassword"
+              v-model="devicePassword"
+              type="password"
+              placeholder="Your current password"
+              autocomplete="current-password"
+              class="w-full px-4 py-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+        </div>
+
+        <button
+          @click="createDeviceToken"
+          class="inline-flex items-center gap-2 px-5 py-3 bg-indigo-600 text-white rounded-lg font-medium hover:bg-indigo-700 transition disabled:opacity-60"
+          :disabled="!deviceLabel || !devicePassword || isCreatingDeviceToken"
+        >
+          <i class="fas fa-spinner fa-spin" v-if="isCreatingDeviceToken"></i>
+          <i class="fas fa-plus" v-else></i>
+          Create Token
+        </button>
+
+        <!-- Newly created token, shown exactly once -->
+        <div
+          v-if="newDeviceToken"
+          class="mt-6 p-4 rounded-lg bg-amber-50 border border-amber-300"
+        >
+          <p class="text-sm font-semibold text-amber-900 mb-2">
+            <i class="fas fa-exclamation-triangle mr-1"></i>
+            Copy this token now — it is never shown again.
+          </p>
+          <div class="flex gap-2">
+            <input
+              :value="newDeviceToken"
+              readonly
+              class="flex-1 px-3 py-2 rounded-md border border-amber-300 bg-white text-xs font-mono text-gray-800"
+              @focus="$event.target.select()"
+            />
+            <button
+              @click="copyDeviceToken"
+              class="px-4 py-2 rounded-md bg-amber-600 text-white text-sm font-medium hover:bg-amber-700"
+            >
+              <i class="fas fa-copy mr-1"></i>{{ deviceTokenCopied ? "Copied" : "Copy" }}
+            </button>
+          </div>
+          <p class="mt-2 text-xs text-amber-800">
+            Paste it into the Shortcut's <span class="font-mono">Authorization</span>
+            header as <span class="font-mono">Bearer &lt;token&gt;</span>.
+          </p>
+        </div>
+
+        <!-- Existing tokens -->
+        <div class="mt-8">
+          <div v-if="isLoadingDeviceTokens" class="text-sm text-gray-500">
+            <i class="fas fa-spinner fa-spin mr-1"></i> Loading tokens…
+          </div>
+          <p v-else-if="deviceTokens.length === 0" class="text-sm text-gray-500">
+            No device tokens yet.
+          </p>
+          <table v-else class="w-full text-sm">
+            <thead>
+              <tr class="text-left text-xs uppercase tracking-wide text-gray-500 border-b border-gray-200 dark:border-gray-700">
+                <th class="py-2">Label</th>
+                <th class="py-2">Created</th>
+                <th class="py-2">Last used</th>
+                <th class="py-2 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="t in deviceTokens"
+                :key="t.jti"
+                class="border-b border-gray-100 dark:border-gray-800"
+              >
+                <td class="py-3 font-medium text-gray-800 dark:text-gray-200">{{ t.label }}</td>
+                <td class="py-3 text-gray-500">{{ formatDeviceDate(t.created_at) }}</td>
+                <td class="py-3 text-gray-500">
+                  {{ t.last_used_at ? formatDeviceDate(t.last_used_at) : "never" }}
+                </td>
+                <td class="py-3 text-right">
+                  <button
+                    @click="revokeDeviceToken(t)"
+                    class="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-red-700 border border-red-200 hover:bg-red-50 text-xs font-medium"
+                  >
+                    <i class="fas fa-trash-alt"></i> Revoke
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Feedback -->
+        <div
+          v-if="deviceTokenMessage"
+          :class="[
+            'mt-6 px-4 py-3 rounded-lg flex items-center gap-2 text-sm font-medium',
+            deviceTokenMessage.type === 'success'
+              ? 'bg-green-100 text-green-800 border border-green-300'
+              : 'bg-red-100 text-red-800 border border-red-300',
+          ]"
+        >
+          <i :class="deviceTokenMessage.icon"></i>
+          {{ deviceTokenMessage.text }}
+        </div>
+      </div>
+
       <!-- Client Preferences -->
       <div class="px-8 py-6 border-b border-gray-200 dark:border-gray-700">
         <h2 class="text-lg font-semibold text-gray-900 dark:text-white mb-4">
@@ -206,10 +343,107 @@ import authService from "../services/auth.js";
 import configService from "../services/config.js";
 import userSettings from "../services/userSettings.js";
 import { useUserSettings } from "../composables/useUserSettings";
+import apiService from "../services/api.js";
 
 
-// Reactive state
-const currentConfig = ref({});
+// --- Device tokens (Shortcuts) ---------------------------------------------
+const deviceLabel = ref("");
+const devicePassword = ref("");
+const newDeviceToken = ref("");
+const deviceTokenCopied = ref(false);
+const deviceTokens = ref([]);
+const isLoadingDeviceTokens = ref(false);
+const isCreatingDeviceToken = ref(false);
+const deviceTokenMessage = ref(null);
+
+const formatDeviceDate = (value) => {
+  if (!value) return "-";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? "-" : d.toLocaleString();
+};
+
+const loadDeviceTokens = async () => {
+  isLoadingDeviceTokens.value = true;
+  try {
+    const res = await apiService.listDeviceTokens();
+    deviceTokens.value = res?.data?.tokens || [];
+  } catch (err) {
+    deviceTokenMessage.value = {
+      type: "error",
+      icon: "fas fa-exclamation-circle",
+      text: err.message || "Could not load device tokens",
+    };
+  } finally {
+    isLoadingDeviceTokens.value = false;
+  }
+};
+
+const createDeviceToken = async () => {
+  isCreatingDeviceToken.value = true;
+  deviceTokenMessage.value = null;
+  try {
+    const res = await apiService.createDeviceToken(
+      deviceLabel.value.trim(),
+      devicePassword.value
+    );
+    // The plaintext token comes back exactly once — keep it on screen until the
+    // admin navigates away, and clear the password field immediately.
+    newDeviceToken.value = res?.data?.token || "";
+    deviceTokenCopied.value = false;
+    devicePassword.value = "";
+    deviceTokenMessage.value = {
+      type: "success",
+      icon: "fas fa-check-circle",
+      text: `Token created for "${res?.data?.label}". Copy it into your Shortcut now.`,
+    };
+    await loadDeviceTokens();
+  } catch (err) {
+    deviceTokenMessage.value = {
+      type: "error",
+      icon: "fas fa-exclamation-circle",
+      text: err.message || "Could not create device token",
+    };
+  } finally {
+    isCreatingDeviceToken.value = false;
+  }
+};
+
+const copyDeviceToken = async () => {
+  try {
+    await navigator.clipboard.writeText(newDeviceToken.value);
+    deviceTokenCopied.value = true;
+  } catch {
+    deviceTokenMessage.value = {
+      type: "error",
+      icon: "fas fa-exclamation-circle",
+      text: "Clipboard blocked — select the token and copy it manually.",
+    };
+  }
+};
+
+const revokeDeviceToken = async (token) => {
+  const ok = window.confirm(
+    `Revoke "${token.label}"? Any Shortcut using it will start failing immediately.`
+  );
+  if (!ok) return;
+  try {
+    await apiService.revokeDeviceToken(token.jti);
+    deviceTokenMessage.value = {
+      type: "success",
+      icon: "fas fa-check-circle",
+      text: `Revoked "${token.label}".`,
+    };
+    await loadDeviceTokens();
+  } catch (err) {
+    deviceTokenMessage.value = {
+      type: "error",
+      icon: "fas fa-exclamation-circle",
+      text: err.message || "Could not revoke device token",
+    };
+  }
+};
+
+
 const originalConfig = ref({}); // Store original for comparison
 const formData = reactive({
   apiUrl: "",
@@ -493,5 +727,6 @@ onMounted(() => {
   loadCurrentConfig();
   loadUserSettings();
   fetchUsers(); // Proactively fetch users when component loads
+  loadDeviceTokens();
 });
 </script>

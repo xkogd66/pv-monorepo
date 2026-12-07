@@ -40,6 +40,30 @@ isPublicAlbumUrl() {
     }
   },
 
+  // --- /share entry point (iOS / macOS Shortcuts) ---------------------------
+  // A real path, not a hash route: Shortcuts opens it as a normal URL, and
+  // nginx's `try_files ... /index.html` already serves the SPA for it.
+  isShareRoute() {
+    const path = window.location.pathname.replace(/\/+$/, '');
+    return path === '/share';
+  },
+
+  // Query parameters a Shortcut may append:
+  //   album=<name>  preselect an album in the picker
+  //   ids=<a,b,c>   informational only (file ids from the phone)
+  getShareParams() {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      album: params.get('album') || '',
+      ids: params.get('ids') || '',
+    };
+  },
+
+  // Absolute URL of the share page, for use in Shortcuts and docs.
+  getShareUrl() {
+    return `${window.location.origin}/share`;
+  },
+
   // Generate shareable URL (public version)
   generateShareableUrl(albumSlug, isPublic = false) {
     const baseUrl = window.location.origin + window.location.pathname;

@@ -24,6 +24,26 @@ class ApiService {
     return `${API_BASE_URL}/bulk/upload/${encodeURIComponent(folder)}`;
   }
 
+  // --- Device tokens (Shortcuts) -------------------------------------------
+  // Long-lived, upload-only tokens. The plaintext token is returned once by
+  // the API and is never readable again, so the caller must display it.
+  async createDeviceToken(label, password) {
+    return this.request("/auth/device-token", {
+      method: "POST",
+      body: JSON.stringify({ label, password }),
+    });
+  }
+
+  async listDeviceTokens() {
+    return this.request("/auth/device-tokens");
+  }
+
+  async revokeDeviceToken(jti) {
+    return this.request(`/auth/device-token/${encodeURIComponent(jti)}`, {
+      method: "DELETE",
+    });
+  }
+
   // API convention: workflow id is derived from batch id
   buildBulkWorkflowId(batchId) {
     return `batch-${batchId}`;
