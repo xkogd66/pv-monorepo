@@ -65,6 +65,11 @@ const formatPhotoTimestamp = (photo) => {
   const filename = photo.name.split("/").pop();
   let metadata = props.photoMetadataLookup[filename] || props.photoMetadataLookup[photo.name];
 
+  // ponytail: tech debt, fix after the year-folder migration. This substring match is
+  // far too loose: a photo with no metadata entry and a short name (e.g. "06.avif")
+  // matches any key containing "06" and shows another photo's date and place. Replace
+  // with an exact base-name comparison (HEIC/JPG original vs .avif), here and in
+  // formatPhotoGPS below.
   // AVIF fallback logic
   if (!metadata && photo.name.includes(".avif")) {
     const baseName = filename.replace(/\.avif$/i, "");
@@ -98,6 +103,7 @@ const formatPhotoGPS = (photo) => {
   const filename = photo.name.split("/").pop();
   let metadata = props.photoMetadataLookup[filename] || props.photoMetadataLookup[photo.name];
 
+  // ponytail: same loose substring match as formatPhotoTimestamp above (tech debt).
   // AVIF fallback
   if (!metadata && photo.name.includes(".avif")) {
     const baseName = filename.replace(/\.avif$/i, "");

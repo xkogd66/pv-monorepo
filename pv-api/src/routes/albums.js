@@ -35,6 +35,14 @@ function albumNameOf(folderPath) {
   return String(folderPath).split("/").pop();
 }
 
+// The SPA only strips "<album>/" from a photo's name, which no longer matches a
+// "2023/<album>/..." key, so it can send the full key where a bare file name used to
+// go. Accept both.
+function stripFolder(object, folder) {
+  const s = String(object);
+  return s.startsWith(`${folder}/`) ? s.slice(folder.length + 1) : s;
+}
+
 // ponytail: one-time lazy backfill — albums that predate the cover column cost
 // one MinIO list each on the first /albums call after deploy, then never again.
 // Delete this once every album has a cover.
@@ -402,7 +410,8 @@ const getObject = (minioClient) => async (req, res) => {
       return res.status(404).json({ success: false, error: "Album not found" });
     }
 
-    const objectKey = `${albumFolder(album)}/${object}`;
+    const folder = albumFolder(album);
+    const objectKey = `${folder}/${stripFolder(object, folder)}`;
 
     // Get object metadata first (for headers like content-type, length)
     const stat = await minioClient.statObject(
@@ -438,8 +447,6 @@ const getObject = (minioClient) => async (req, res) => {
 
 // DELETE /buckets/:bucketName/objects - Delete objects from a bucket
 const deleteObjects = (minioClient) => async (req, res) => {
-  const objectName = req.params.objectName;
-
   try {
     // :folderPath is the album name, or a storage folder ("2023/rio") when the SPA
     // derived it from a sourceImage; the name is its last segment either way.
@@ -448,6 +455,7 @@ const deleteObjects = (minioClient) => async (req, res) => {
       return res.status(404).json({ success: false, error: "Album not found" });
     }
     const folderPath = albumFolder(album);
+    const objectName = stripFolder(req.params.objectName, folderPath);
     const objectPath = `${folderPath}/${objectName}`;
 
     // Delete the object from MinIO
@@ -696,7 +704,7 @@ const renameAlbum = (minioClient) => async (req, res) => {
     // auto-cover which only fires while the column is still empty.
     const nextCover =
       cover !== undefined
-        ? String(cover).trim().replace(/\.avif$/i, ".webp") || null
+        ? String(cover).trim().split("/").pop().replace(/\.avif$/i, ".webp") || null
         : undefined;
     const nextIsPrivate = isPrivate !== undefined ? !!isPrivate : undefined;
 
