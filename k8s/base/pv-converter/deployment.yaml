@@ -25,17 +25,10 @@ spec:
       tolerations:
         - key: "dedicated"
           operator: "Equal"
-          value: "avif-converter"
+          value: "avif"
           effect: "NoSchedule"
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: kubernetes.io/hostname
-                    operator: In
-                    values:
-                      - thinkpad
+      nodeSelector:
+        pv/role: avif-converter
       hostAliases:
         - hostnames:
             - mjolnir
@@ -62,7 +55,7 @@ spec:
               memory: "512Mi"
               cpu: "250m"
             limits:
-              memory: "4Gi"
+              memory: "1200Mi"
               cpu: "2000m"
           volumeMounts:
             - mountPath: /nfs-storage

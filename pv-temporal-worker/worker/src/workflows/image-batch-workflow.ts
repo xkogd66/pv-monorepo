@@ -34,7 +34,10 @@ export interface BatchInput {
   batchId: string;
   batchDir: string;
   images: ImageFile[];
+  // Where the objects go in MinIO: "2024/rio", or just "rio" for a flat album.
   folder?: string;
+  // The album's identity (DB name). Reported back for the counter and cover. Older
+  // callers sent only one of the two, with the same value in both.
   albumName?: string;
 }
 
@@ -68,11 +71,12 @@ export const getProgressQuery = defineQuery<BatchProgressState>('getProgress');
 
 /**
  * Predict the final AVIF object name.
- * e.g. albumName="test", filename="IMG_4293.HEIC" -> "test/IMG_4293.avif"
+ * e.g. folder="test", filename="IMG_4293.HEIC" -> "test/IMG_4293.avif"
+ *      folder="2024/test"                      -> "2024/test/IMG_4293.avif"
  */
-function predictObjectName(albumName: string, filename: string): string {
+function predictObjectName(folder: string, filename: string): string {
   const base = filename.replace(/\.[^.]+$/, '.avif');
-  return `${albumName}/${base}`;
+  return `${folder}/${base}`;
 }
 
 /**
@@ -83,6 +87,8 @@ export async function processBatchImages(input: BatchInput): Promise<BatchResult
   const startTime = Date.now();
   const { batchId, batchDir, images } = input;
   const albumName = input.albumName || input.folder;
+  // Object keys use the storage folder; albumName stays the identity for reporting.
+  const folder = input.folder || albumName;
   const nowIso = new Date().toISOString();
   const progressState: BatchProgressState = {
     totalRequested: images.length,
@@ -104,11 +110,11 @@ export async function processBatchImages(input: BatchInput): Promise<BatchResult
   // Register query handler — returns a snapshot of progressState at any point
   setHandler(getProgressQuery, () => ({ ...progressState }));
 
-  if (!albumName) {
+  if (!albumName || !folder) {
     throw new Error(`Missing albumName/folder for batch ${batchId}`);
   }
 
-  log.info('processBatchImages: start', { batchId, imageCount: images.length, albumName });
+  log.info('processBatchImages: start', { batchId, imageCount: images.length, albumName, folder });
 
   // ── Sequential loop — one image fully completes before the next starts.
   // Conversion + metadata still run in parallel for each individual image,
@@ -122,7 +128,7 @@ export async function processBatchImages(input: BatchInput): Promise<BatchResult
     // Videos only arrive via OneDrive import; they skip metadata/conversion
     // and are stored as-is, like POST /video/upload.
     const isVideo = image.contentType.startsWith('video/');
-    const objectName = isVideo ? `${albumName}/${image.filename}` : predictObjectName(albumName, image.filename);
+    const objectName = isVideo ? `${folder}/${image.filename}` : predictObjectName(folder, image.filename);
 
     log.info('image: dispatching activities', { batchId, filename: image.filename, objectName });
 
@@ -146,7 +152,7 @@ export async function processBatchImages(input: BatchInput): Promise<BatchResult
         const conv = isVideo
           ? await uploadVideoToMinIO({
               batchId,
-              folder: albumName,
+              folder,
               videos: [{ filename: image.filename, path: image.path, contentType: image.contentType, objectName }],
             })
           : await convertImage(image, objectName);

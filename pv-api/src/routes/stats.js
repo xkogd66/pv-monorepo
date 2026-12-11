@@ -26,9 +26,21 @@ function extractCountry(location) {
     return parts.length ? parts[parts.length - 1] : null;
 }
 
+// An album is a folder holding "<name>/<name>.json", wherever it sits ("rio" or
+// "2024/rio"). Returns the folder, or null for any other key.
+function albumFolderOfJson(key) {
+    const parts = key.split('/');
+    if (parts.length < 2) return null;
+    const name = parts[parts.length - 2];
+    return parts[parts.length - 1] === `${name}.json` && name !== 'thumbs'
+        ? parts.slice(0, -1).join('/')
+        : null;
+}
+
 async function readAlbumMedia(minioClient, bucketName, folder) {
     try {
-        const stream = await minioClient.getObject(bucketName, `${folder}/${folder}.json`);
+        const name = folder.split('/').pop();
+        const stream = await minioClient.getObject(bucketName, `${folder}/${name}.json`);
         let raw = '';
         for await (const chunk of stream) raw += chunk.toString();
         const parsed = JSON.parse(raw);
@@ -75,7 +87,7 @@ const getStats = (minioClient) => async (req, res) => {
                 if (!obj.name || obj.name.endsWith('/')) continue;
 
                 totalSize += obj.size || 0;
-                const folder = obj.name.split('/')[0];
+                const folder = albumFolderOfJson(obj.name);
                 if (folder) folderSet.add(folder);
 
                 // Thumbnails and per-album metadata JSON are storage artifacts,

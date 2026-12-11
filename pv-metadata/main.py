@@ -99,11 +99,13 @@ async def reverse_geocode(lat, lon):
 def write_metadata_to_minio(bucket, object_name, metadata):
     """
     Read existing album JSON from MinIO, upsert this image's metadata, write back.
-    object_name is e.g. "test/IMG_4293.avif"
-    JSON file is e.g. "test/test.json"
+    object_name is e.g. "test/IMG_4293.avif" or "2024/test/IMG_4293.avif"
+    JSON file is e.g. "test/test.json" or "2024/test/test.json": it sits in the
+    object's own folder and is named after the album, the folder's last segment.
     """
-    folder = object_name.split("/")[0]
-    json_key = f"{folder}/{folder}.json"
+    folder = object_name.rsplit("/", 1)[0]
+    name = folder.rsplit("/", 1)[-1]
+    json_key = f"{folder}/{name}.json"
 
     # Try to load existing JSON
     try:
@@ -113,7 +115,7 @@ def write_metadata_to_minio(bucket, object_name, metadata):
         if e.code == "NoSuchKey":
             folder_data = {
                 "album": {
-                    "name": folder,
+                    "name": name,
                     "created": datetime.utcnow().isoformat() + "Z",
                     "totalObjects": 0,
                     "totalSize": 0,

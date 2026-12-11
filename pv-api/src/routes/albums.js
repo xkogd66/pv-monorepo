@@ -6,6 +6,7 @@ const { authenticateToken, authenticateOptional, requireRole } = require("../mid
 const database = require("../services/database-service");
 const { getAddressFromCoordinates } = require("../services/metadata-service");
 const { recountAlbum } = require("../services/album-counter");
+const { albumFolder, newAlbumFolder } = require("../services/album-path");
 
 const config = require("../config");
 
@@ -42,7 +43,7 @@ async function backfillCover(album) {
       config.minio.accessKey,
       config.minio.secretKey,
       config.minio.bucketName,
-      `${album.name}/thumbs/`,
+      `${albumFolder(album)}/thumbs/`,
     )) {
       const filename = obj.name.split("/").pop();
       if (!filename) continue;
@@ -70,7 +71,7 @@ const getAlbums = (minioClient, publicMinioClient) => async (req, res) => {
         if (cover && publicMinioClient) {
           coverThumbnailUrl = await publicMinioClient.presignedGetObject(
             config.minio.bucketName,
-            `${album.name}/thumbs/${cover}`,
+            `${albumFolder(album)}/thumbs/${cover}`,
             presignedExpiry,
           );
         }
@@ -105,14 +106,24 @@ const createAlbum = (minioClient) => async (req, res) => {
     cleanPath = cleanPath.replace(/\/+$/, ""); // Remove trailing slashes
     cleanPath = cleanPath.replace(/\/+/g, "/"); // Replace multiple slashes with single slash
 
-    if (!cleanPath) {
+    // The name is the album's identity and its last path segment; a "/" in it would
+    // make the name and the storage folder disagree.
+    if (!cleanPath || cleanPath.includes("/")) {
       return res.status(400).json({
         success: false,
         error: "Invalid album name",
       });
     }
 
-    const normalizedPath = `${cleanPath}/`;
+    // Names are unique across years, so check the DB, not only the storage path.
+    if (await database.getAlbumByName(cleanPath)) {
+      return res.status(409).json({
+        success: false,
+        error: "Album already exists",
+      });
+    }
+
+    const normalizedPath = `${newAlbumFolder(cleanPath, year)}/`;
 
     const existingObjects = [];
     const stream = minioClient.listObjectsV2(
@@ -213,7 +224,16 @@ const deleteAlbumFolder = (minioClient) => async (req, res) => {
       });
     }
 
-    const prefix = `${cleanPath}/`;
+    // Resolve the storage folder from the album row. No row, no delete: with year
+    // folders a bare name like "2024" would otherwise match a whole year of albums.
+    const album = await database.getAlbumByName(cleanPath);
+    if (!album) {
+      return res.status(404).json({
+        success: false,
+        error: "Album not found",
+      });
+    }
+    const prefix = `${albumFolder(album)}/`;
 
     // Collect all objects under the folder prefix
     const objectNames = [];
@@ -245,10 +265,7 @@ const deleteAlbumFolder = (minioClient) => async (req, res) => {
 
     // Best-effort: delete album record from DB (ignore if missing)
     try {
-      const album = await database.getAlbumByName(cleanPath);
-      if (album) {
-        await database.deleteAlbum(album.id);
-      }
+      await database.deleteAlbum(album.id);
     } catch (dbErr) {
       debugAlbum(`DB cleanup failed for album '${cleanPath}': ${dbErr.message}`);
     }
@@ -287,7 +304,7 @@ const getPhotos = (minioClient, publicMinioClient) => async (req, res) => {
       });
     }
 
-    let pathFromName = name + "/";
+    const pathFromName = `${albumFolder(album)}/`;
 
     // Fetch the MinIO objects for this album using the album.path
     const objects = [];
@@ -375,13 +392,11 @@ const getObject = (minioClient) => async (req, res) => {
     const { name, object } = req.params;
 
     const album = await database.getAlbumByName(name);
-    let pathFromName = name + "/";
     if (!album || (album.is_private && !req.user)) {
       return res.status(404).json({ success: false, error: "Album not found" });
     }
 
-    //const objectKey = `${album.path}${object}`;
-    const objectKey = `${pathFromName}${object}`;
+    const objectKey = `${albumFolder(album)}/${object}`;
 
     // Get object metadata first (for headers like content-type, length)
     const stat = await minioClient.statObject(
@@ -417,18 +432,21 @@ const getObject = (minioClient) => async (req, res) => {
 
 // DELETE /buckets/:bucketName/objects - Delete objects from a bucket
 const deleteObjects = (minioClient) => async (req, res) => {
-  const folderPath = req.params.folderPath;
   const objectName = req.params.objectName;
-  const objectPath = `${folderPath}/${objectName}`;
 
   try {
+    // :folderPath is the album name; the storage folder comes from the album row.
+    const album = await database.getAlbumByName(req.params.folderPath);
+    if (!album) {
+      return res.status(404).json({ success: false, error: "Album not found" });
+    }
+    const folderPath = albumFolder(album);
+    const objectPath = `${folderPath}/${objectName}`;
+
     // Delete the object from MinIO
     await minioClient.removeObject(config.minio.bucketName, objectPath);
 
-    // Extract folder name from the path to construct correct metadata path
-    const pathParts = folderPath.split("/");
-    const folderName = pathParts[pathParts.length - 1];
-    const metadataPath = `${folderPath}/${folderName}.json`;
+    const metadataPath = `${folderPath}/${album.name}.json`;
 
     try {
       // Try to read and update the metadata file
@@ -480,7 +498,7 @@ const deleteObjects = (minioClient) => async (req, res) => {
     minioClient.removeObject(config.minio.bucketName, thumbPath).catch(() => {});
 
     // Recount the album rather than decrementing, so the counter self-heals
-    recountAlbum(folderPath).catch(() => {});
+    recountAlbum(album.name).catch(() => {});
 
     res.status(200).json({
       success: true,
@@ -504,15 +522,22 @@ const updatePhotoMetadata = (minioClient) => async (req, res) => {
   debugAlbum(`Update photo metadata request received: ${JSON.stringify(req.params)} with body: ${JSON.stringify(req.body)}`
   );
   try {
-    const { folderPath, objectName } = req.params;
+    const { objectName } = req.params;
     const { metadata } = req.body;
 
-    if (!folderPath || !objectName || !metadata) {
+    if (!req.params.folderPath || !objectName || !metadata) {
       return res.status(400).json({
         success: false,
         message: "folderPath, objectName, and metadata are required.",
       });
     }
+
+    // :folderPath is the album name; the storage folder comes from the album row.
+    const album = await database.getAlbumByName(req.params.folderPath);
+    if (!album) {
+      return res.status(404).json({ success: false, message: "Album not found." });
+    }
+    const folderPath = albumFolder(album);
 
     debugAlbum(
       `Updating metadata for ${folderPath}/${objectName} with data: ${JSON.stringify(
@@ -533,7 +558,7 @@ const updatePhotoMetadata = (minioClient) => async (req, res) => {
     }
 
     // Construct the metadata file path
-    const metadataPath = `${folderPath}/${folderPath}.json`;
+    const metadataPath = `${folderPath}/${album.name}.json`;
 
     try {
       // Read the current metadata file
@@ -642,6 +667,13 @@ const renameAlbum = (minioClient) => async (req, res) => {
     const cleanNewName =
       typeof newName === "string" && newName.trim() ? newName.trim() : currentName;
     const isRename = cleanNewName !== currentName;
+    // Same rule as createAlbum: the name is one path segment.
+    if (isRename && cleanNewName.includes("/")) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid album name",
+      });
+    }
     const normalizeInt = (value) => {
       if (value === undefined || value === null || value === "") return null;
       const n = parseInt(value, 10);
@@ -688,7 +720,13 @@ const renameAlbum = (minioClient) => async (req, res) => {
       });
     }
 
-    const newNormalizedPath = `${cleanNewName}/`;
+    // A rename keeps the album in its year folder: only the last segment changes.
+    // Albums still on a flat path ("<name>") have no year folder to keep.
+    const oldFolder = albumFolder(album);
+    const yearDir = oldFolder.endsWith(`/${album.name}`)
+      ? oldFolder.slice(0, -album.name.length)
+      : "";
+    const newNormalizedPath = `${yearDir}${cleanNewName}/`;
 
     // Check if new name already exists
     const existingAlbum = await database.getAlbumByName(cleanNewName);
@@ -718,9 +756,8 @@ const renameAlbum = (minioClient) => async (req, res) => {
       });
     }
 
-    //    const oldPath = album.path;
-    const oldPath = currentName + "/";
-    const oldMetadataPath = `${oldPath}${currentName}.json`;
+    const oldPath = `${oldFolder}/`;
+    const oldMetadataPath = `${oldPath}${album.name}.json`;
     const newMetadataPath = `${newNormalizedPath}${cleanNewName}.json`;
 
     // Start transaction-like operation for MinIO

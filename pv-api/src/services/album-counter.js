@@ -16,11 +16,13 @@
 const config = require('../config');
 const database = require('./database-service');
 const { listAllObjects } = require('./minio-list-service');
+const { albumFolder } = require('./album-path');
 
 const PHOTO_RE = /\.(avif|jpg|jpeg|png|gif|heic)$/i;
 
-function isPhotoKey(key, albumName) {
-  const prefix = `${albumName}/`;
+// `folder` is the album's storage folder ("2024/rio", or "rio" on a flat path), not its name.
+function isPhotoKey(key, folder) {
+  const prefix = `${folder}/`;
   if (!key.startsWith(prefix)) return false;
   const file = key.slice(prefix.length);
   if (file.includes('/')) return false;        // thumbs/ and anything nested
@@ -28,7 +30,7 @@ function isPhotoKey(key, albumName) {
   return PHOTO_RE.test(file);
 }
 
-async function countPhotos(albumName) {
+async function countPhotos(folder) {
   let count = 0;
   for await (const obj of listAllObjects(
     config.minio.endpoint,
@@ -37,9 +39,9 @@ async function countPhotos(albumName) {
     config.minio.accessKey,
     config.minio.secretKey,
     config.minio.bucketName,
-    `${albumName}/`
+    `${folder}/`
   )) {
-    if (isPhotoKey(obj.name, albumName)) count += 1;
+    if (isPhotoKey(obj.name, folder)) count += 1;
   }
   return count;
 }
@@ -47,7 +49,9 @@ async function countPhotos(albumName) {
 // One MinIO listing per upload batch or delete — a write-path cost, not a read-path
 // one, so GET /albums still answers from the cached column with no list calls.
 async function recountAlbum(albumName) {
-  const count = await countPhotos(albumName);
+  const album = await database.getAlbumByName(albumName);
+  if (!album) return 0; // no row to write the counter to
+  const count = await countPhotos(albumFolder(album));
   await database.setFileCounter(count, albumName);
   return count;
 }

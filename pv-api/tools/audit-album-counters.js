@@ -22,10 +22,12 @@ const { isPhotoKey } = require('../src/services/album-counter');
 // key -> album name, or null if it isn't a countable photo. The "is this a photo"
 // half is the same isPhotoKey the API counts with, so the two can't disagree.
 function albumOf(key) {
-  const slash = key.indexOf('/');
-  if (slash < 1) return null;                      // loose object at bucket root
-  const album = key.slice(0, slash);
-  return isPhotoKey(key, album) ? album : null;
+  const parts = key.split('/');
+  if (parts.length < 2) return null;               // loose object at bucket root
+  // Album name = last folder segment ("rio" in "rio/x.avif" and in "2024/rio/x.avif").
+  const album = parts[parts.length - 2];
+  if (album === 'thumbs') return null;
+  return isPhotoKey(key, parts.slice(0, -1).join('/')) ? album : null;
 }
 
 function selfcheck() {
@@ -37,6 +39,9 @@ function selfcheck() {
     ['rio/clip.mp4', null],
     ['rio/IMG_3_thumb.jpg', null],
     ['stray.avif', null],
+    ['2024/rio/IMG_1.avif', 'rio'],
+    ['2024/rio/thumbs/IMG_1.webp', null],
+    ['2024/rio/rio.json', null],
   ];
   for (const [key, expected] of cases) {
     const got = albumOf(key);

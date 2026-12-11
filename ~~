@@ -1,0 +1,90 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clickhouse-memory
+  namespace: data
+data:
+  memory.xml: |
+    <clickhouse>
+      <!-- 1.2 GiB: stay under the container limit (1536Mi) so ClickHouse
+           rejects queries instead of being OOM-killed -->
+      <max_server_memory_usage>1288490188</max_server_memory_usage>
+    </clickhouse>
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: clickhouse
+  name: clickhouse
+  namespace: data
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: clickhouse
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: clickhouse
+    spec:
+      # Nodes are ~2GB each; hela/munin have the most free memory. Data is on
+      # NFS so any node works. Revisit if those nodes fill up.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - k3sa.hela.001
+                      - k3sa.munin.001
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:25.8
+          env:
+            - name: CLICKHOUSE_USER
+              valueFrom:
+                secretKeyRef:
+                  key: username
+                  name: clickhouse-auth
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  key: password
+                  name: clickhouse-auth
+          ports:
+            - containerPort: 8123
+              name: http
+            - containerPort: 9000
+              name: native
+          # Ready only once the server answers, not just when the process starts
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              memory: 1Gi
+              cpu: 250m
+            limits:
+              memory: 1536Mi
+          volumeMounts:
+            - mountPath: /var/lib/clickhouse
+              name: data
+            # subPath: mount only this file so the image's own config.d files stay
+            - mountPath: /etc/clickhouse-server/config.d/memory.xml
+              name: memory-config
+              subPath: memory.xml
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: clickhouse-data
+        - name: memory-config
+          configMap:
+            name: clickhouse-memory

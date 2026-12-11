@@ -6,9 +6,24 @@ const fs = require('fs').promises;
 const path = require('path');
 const { authenticateToken, requireRole } = require('../middleware/authMW');
 const config = require('../config');
+const database = require('../services/database-service');
+const { albumFolder } = require('../services/album-path');
 const debug = require('debug');
 
 const debugVideo = debug('pv:video');
+
+// Runs before multer so an unknown album is rejected before anything is staged on NFS.
+// :folder is the album name; the storage folder comes from the album row.
+const resolveAlbum = async (req, res, next) => {
+  try {
+    const album = await database.getAlbumByName(decodeURIComponent(req.params.folder));
+    if (!album) return res.status(404).json({ success: false, error: 'Album not found' });
+    req.album = album;
+    next();
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+};
 
 module.exports = (minioClient, { getTemporalClient } = {}) => {
   const videoStorage = multer.diskStorage({
@@ -31,9 +46,11 @@ module.exports = (minioClient, { getTemporalClient } = {}) => {
   // a Temporal workflow to upload to MinIO, returns 202 immediately.
   // The old streaming approach (req → putObject) crashed the pod on connection drops.
   router.post('/upload/:folder', authenticateToken, requireRole('admin'),
+    resolveAlbum,
     videoUpload.array('videos'),
     async (req, res) => {
-      const folder = decodeURIComponent(req.params.folder);
+      const folder = req.album.name;           // identity: progress reporting, response
+      const storageFolder = albumFolder(req.album); // where the objects go in MinIO
       const files = req.files;
       const batchId = req._videoBatchId;
 
@@ -48,7 +65,7 @@ module.exports = (minioClient, { getTemporalClient } = {}) => {
         filename: f.originalname,
         path: f.path,
         contentType: f.mimetype || 'video/quicktime',
-        objectName: `${folder}/${f.originalname}`,
+        objectName: `${storageFolder}/${f.originalname}`,
       }));
 
       debugVideo(`Received ${files.length} video(s) for batch ${batchId}, folder: ${folder}`);

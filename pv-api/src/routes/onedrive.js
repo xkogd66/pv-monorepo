@@ -7,6 +7,8 @@ const path = require("path");
 const mime = require("mime-types");
 const debug = require("debug");
 const { authenticateToken, requireRole } = require("../middleware/authMW");
+const database = require("../services/database-service");
+const { albumFolder } = require("../services/album-path");
 
 const debugOneDrive = debug("pv:onedrive");
 const run = promisify(execFile);
@@ -71,11 +73,16 @@ module.exports = (getTemporalClient, config, minioClient) => {
     }
 
     try {
+      // albumName is the album's identity; its storage folder comes from the album row.
+      const album = await database.getAlbumByName(albumName);
+      if (!album) return res.status(404).json({ error: "Album not found" });
+      const folder = albumFolder(album);
+
       const batchId = randomUUID();
       const batchDir = path.join(config.temporal.nfsPath, batchId);
       // resume: skip files whose result is already in the album (<name>.avif for images,
       // <name> for videos), so an interrupted import carries on instead of redoing everything.
-      const stored = resume ? await listStored(minioClient, config.minio.bucketName, albumName) : new Set();
+      const stored = resume ? await listStored(minioClient, config.minio.bucketName, folder) : new Set();
       const candidates = (await lsjson(relPath, "--files-only"))
         .map((f) => ({ name: f.Name, type: mime.lookup(f.Name) }))
         .filter((f) => IMAGE_TYPES.has(f.type) || VIDEO_EXT.test(f.name));
@@ -98,7 +105,8 @@ module.exports = (getTemporalClient, config, minioClient) => {
       await temporalClient.workflow.start("processBatchImages", {
         taskQueue: config.temporal.taskQueue,
         workflowId: `batch-${batchId}`,
-        args: [{ batchId, batchDir, images, folder: albumName, albumName }],
+        // folder = where objects go in MinIO; albumName = identity for progress/counter/cover.
+        args: [{ batchId, batchDir, images, folder, albumName: album.name }],
       });
 
       debugOneDrive(`import ${relPath} → ${albumName}: ${images.length} files, batch ${batchId}`);

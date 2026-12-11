@@ -8,6 +8,7 @@ const debugBulkApi = debug("pv:server:bulk");
 const { authenticateToken, requireRole, authenticateUpload } = require('../middleware/authMW');
 const database = require("../services/database-service");
 const { recountAlbum } = require("../services/album-counter");
+const { albumFolder } = require("../services/album-path");
 
 const multer = require("multer");
 const { randomUUID } = require("crypto");
@@ -51,17 +52,31 @@ module.exports = (getTemporalClient, config, { persistProgress, getProgress } = 
      * Logic: Returns 202 instantly, processes NFS and Temporal in the background.
      * Auth: session JWT (browser) or device token (Shortcuts), admin role only.
      */
-    router.post("/upload/:folder", authenticateUpload, requireUploadCapability, upload.array("images"), (req, res) => {
-        const { folder } = req.params;
+    router.post("/upload/:folder", authenticateUpload, requireUploadCapability, upload.array("images"), async (req, res) => {
+        // :folder is the album name. The storage folder (where objects land in MinIO)
+        // comes from the album row, so an upload to an unknown album is rejected
+        // instead of silently creating storage that no album owns.
+        const albumName = req.params.folder;
         const files = req.files;
         const batchId = randomUUID();
 
-        debugBulkApi(`New bulk upload request received — folder: "${folder}", batchId: ${batchId}, files: ${files?.length ?? 0}`);
+        debugBulkApi(`New bulk upload request received — album: "${albumName}", batchId: ${batchId}, files: ${files?.length ?? 0}`);
 
-        // 1. Immediate Validation (Synchronous)
+        // 1. Immediate Validation
         if (!files || files.length === 0) {
             return res.status(400).json({ error: 'No files uploaded' });
         }
+
+        let album;
+        try {
+            album = await database.getAlbumByName(albumName);
+        } catch (err) {
+            return res.status(500).json({ error: 'Album lookup failed' });
+        }
+        if (!album) {
+            return res.status(404).json({ error: 'Album not found' });
+        }
+        const folder = albumFolder(album);
 
         debugBulkApi(`Received upload request for folder "${folder}" with ${files.length} files.`);
 
@@ -77,7 +92,7 @@ module.exports = (getTemporalClient, config, { persistProgress, getProgress } = 
             batchId,
             message: "Accepted: Processing started in background.",
             imageCount: files.length,
-            folder
+            folder: album.name
         });
 
         // 3. Background Task (Asynchronous / Non-blocking)
@@ -122,9 +137,10 @@ module.exports = (getTemporalClient, config, { persistProgress, getProgress } = 
                                 batchId,
                                 batchDir,
                                 images: imagePaths,
-                                // Keep both keys temporarily for backward compatibility across worker versions.
+                                // folder = where objects go in MinIO ("2024/rio");
+                                // albumName = identity, reported back for the counter and cover.
                                 folder,
-                                albumName: folder,
+                                albumName: album.name,
                             }],
                         });
                     debugTemporal(`[Background] Workflow started for batch ${batchId}`);
