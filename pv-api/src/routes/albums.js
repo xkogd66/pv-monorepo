@@ -29,6 +29,12 @@ function normalizeFolderPath(input) {
   return p;
 }
 
+// Album names are a single path segment, so the name is the last segment of either
+// a bare name ("rio") or a storage folder ("2023/rio").
+function albumNameOf(folderPath) {
+  return String(folderPath).split("/").pop();
+}
+
 // ponytail: one-time lazy backfill — albums that predate the cover column cost
 // one MinIO list each on the first /albums call after deploy, then never again.
 // Delete this once every album has a cover.
@@ -435,8 +441,9 @@ const deleteObjects = (minioClient) => async (req, res) => {
   const objectName = req.params.objectName;
 
   try {
-    // :folderPath is the album name; the storage folder comes from the album row.
-    const album = await database.getAlbumByName(req.params.folderPath);
+    // :folderPath is the album name, or a storage folder ("2023/rio") when the SPA
+    // derived it from a sourceImage; the name is its last segment either way.
+    const album = await database.getAlbumByName(albumNameOf(req.params.folderPath));
     if (!album) {
       return res.status(404).json({ success: false, error: "Album not found" });
     }
@@ -532,8 +539,10 @@ const updatePhotoMetadata = (minioClient) => async (req, res) => {
       });
     }
 
-    // :folderPath is the album name; the storage folder comes from the album row.
-    const album = await database.getAlbumByName(req.params.folderPath);
+    // :folderPath is the album name, or a storage folder ("2023/rio") when the SPA
+    // derived it from a sourceImage; the name is its last segment either way. The
+    // real folder always comes from the album row, never from the client.
+    const album = await database.getAlbumByName(albumNameOf(req.params.folderPath));
     if (!album) {
       return res.status(404).json({ success: false, message: "Album not found." });
     }
